@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Noahs Chat & Profiles</title>
+    <style>
+        body { font-family: sans-serif; background: #e5ddd5; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+        #auth-container, #lobby-container, #chat-container { display: none; flex-direction: column; height: 100%; }
+        header { background: #075e54; color: white; padding: 15px; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        
+        .section { padding: 15px; border-bottom: 1px solid #ccc; background: #f9f9f9; }
+        .profile-card { background: #fff; padding: 15px; border-radius: 8px; border: 2px solid #075e54; margin-bottom: 10px; }
+        .user-card { background: white; padding: 12px; margin-bottom: 8px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        
+        #messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+        .msg { background: white; padding: 8px 12px; border-radius: 8px; max-width: 70%; }
+        .mine { align-self: flex-end; background: #dcf8c6; }
+        
+        footer { padding: 10px; background: #f0f0f0; display: flex; gap: 10px; }
+        input { flex: 1; padding: 10px; border-radius: 20px; border: 1px solid #ccc; outline: none; }
+        button { background: #075e54; color: white; border: none; padding: 8px 15px; border-radius: 20px; cursor: pointer; }
+        .secondary-btn { background: #555; font-size: 0.8em; }
+    </style>
+</head>
+<body>
+
+    <div id="auth-container" style="display: flex; height:100vh; justify-content: center; align-items: center; flex-direction: column;">
+        <h1 style="color: #075e54;">Noahs Chat</h1>
+        <button onclick="login()" style="padding: 20px; font-size: 1.2rem; cursor: pointer;">🔵 Mit Google anmelden</button>
+    </div>
+
+    <div id="lobby-container">
+        <header>
+            <span>Lobby</span>
+            <button onclick="logout()" style="background:transparent; border: 1px solid white;">Abmelden</button>
+        </header>
+
+        <div class="section">
+            <div class="profile-card">
+                <strong>Deine aktuelle Nummer:</strong>
+                <div id="my-number-display" style="font-size: 1.3rem; margin: 10px 0; color: #075e54;">...</div>
+                <div style="display: flex; gap: 5px;">
+                    <input type="text" id="newNumberInput" placeholder="Neue Nummer festlegen">
+                    <button class="secondary-btn" onclick="updateMyNumber()">Ändern</button>
+                </div>
+            </div>
+        </div>
+        
+        <div class="section">
+            <h4>Chat starten / Gruppe</h4>
+            <input type="text" id="targetIdInput" placeholder="Freund-Nummer eingeben">
+            <button onclick="sendRequest()">Anfragen</button>
+        </div>
+
+        <div class="section" style="flex:1; overflow-y:auto;">
+            <h4>Deine Chats</h4>
+            <div id="chats-list"></div>
+        </div>
+    </div>
+
+    <div id="chat-container">
+        <header>
+            <button onclick="showLobby()" style="background:transparent; border:none; color:white; font-size:1.5rem;">←</button>
+            <span id="chat-title">Chat</span>
+            <span></span>
+        </header>
+        <div id="messages"></div>
+        <footer>
+            <input type="text" id="msgInput" placeholder="Nachricht...">
+            <button onclick="sendMessage()">Senden</button>
+        </footer>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp, doc, setDoc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyA-uKJXiOQcRAvZ9xmWrCLLTMJzSt6W_lQ",
+            authDomain: "noahs-chat.firebaseapp.com",
+            projectId: "noahs-chat",
+            storageBucket: "noahs-chat.firebasestorage.app",
+            messagingSenderId: "272228226813",
+            appId: "1:272228226813:web:fd8bd7bd5143fa1a5bd094"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth();
+        const db = getFirestore();
+        const provider = new GoogleAuthProvider();
+
+        let mySavedNumber = "";
+        let currentUid = "";
+        let activeChatId = null;
+
+        // AUTH LOGIK - Sorgt dafür, dass Login-Fenster verschwindet
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUid = user.uid;
+                await checkAndLoadProfile();
+                document.getElementById('auth-container').style.display = 'none';
+                document.getElementById('lobby-container').style.display = 'flex';
+                loadLobby();
+            } else {
+                document.getElementById('auth-container').style.display = 'flex';
+                document.getElementById('lobby-container').style.display = 'none';
+                document.getElementById('chat-container').style.display = 'none';
+            }
+        });
+
+        // PROFIL LADEN ODER ERSTELLEN
+        async function checkAndLoadProfile() {
+            const userRef = doc(db, "users", currentUid);
+            const userSnap = await getDoc(userRef);
+
+            if (userSnap.exists()) {
+                mySavedNumber = userSnap.data().phoneNumber;
+            } else {
+                // Standard-Nummer beim ersten Mal (Teil der UID)
+                mySavedNumber = `+49-${currentUid.substring(0, 5)}`;
+                await setDoc(userRef, { phoneNumber: mySavedNumber });
+            }
+            document.getElementById('my-number-display').innerText = mySavedNumber;
+        }
+
+        // NUMMER ÄNDERN
+        window.updateMyNumber = async () => {
+            const newNum = document.getElementById('newNumberInput').value;
+            if (!newNum || newNum.length < 3) return alert("Nummer zu kurz!");
+            
+            await updateDoc(doc(db, "users", currentUid), { phoneNumber: newNum });
+            mySavedNumber = newNum;
+            document.getElementById('my-number-display').innerText = mySavedNumber;
+            document.getElementById('newNumberInput').value = "";
+            alert("Nummer aktualisiert!");
+        };
+
+        window.login = () => signInWithPopup(auth, provider);
+        window.logout = () => signOut(auth);
+        window.showLobby = () => { activeChatId = null; document.getElementById('lobby-container').style.display = 'flex'; document.getElementById('chat-container').style.display = 'none'; };
+
+        // ANFRAGE SENDEN (Nutzt die Telefonnummern)
+        window.sendRequest = async () => {
+            const tid = document.getElementById('targetIdInput').value;
+            if(!tid || tid === mySavedNumber) return;
+            await addDoc(collection(db, "chats"), {
+                users: [mySavedNumber, tid],
+                status: "active",
+                lastActive: serverTimestamp()
+            });
+            document.getElementById('targetIdInput').value = "";
+        };
+
+        function loadLobby() {
+            const q = query(collection(db, "chats"), where("users", "array-contains", mySavedNumber));
+            onSnapshot(q, snap => {
+                const list = document.getElementById('chats-list');
+                list.innerHTML = "";
+                snap.forEach(d => {
+                    const data = d.data();
+                    const partner = data.users.find(u => u !== mySavedNumber) || "Ich selbst";
+                    list.innerHTML += `<div class="user-card" onclick="openChat('${d.id}', '${partner}')">
+                        <span>👤 ${partner}</span>
+                    </div>`;
+                });
+            });
+        }
+
+        window.openChat = (id, title) => {
+            activeChatId = id;
+            document.getElementById('chat-title').innerText = title;
+            document.getElementById('lobby-container').style.display = 'none';
+            document.getElementById('chat-container').style.display = 'flex';
+            loadMessages();
+        };
+
+        window.sendMessage = async () => {
+            const val = document.getElementById('msgInput').value;
+            if(!val || !activeChatId) return;
+            await addDoc(collection(db, "messages"), {
+                chatId: activeChatId,
+                text: val,
+                sender: mySavedNumber,
+                time: serverTimestamp()
+            });
+            document.getElementById('msgInput').value = "";
+        };
+
+        function loadMessages() {
+            const q = query(collection(db, "messages"), where("chatId", "==", activeChatId), orderBy("time", "asc"));
+            onSnapshot(q, snap => {
+                const box = document.getElementById('messages');
+                box.innerHTML = "";
+                snap.forEach(doc => {
+                    const d = doc.data();
+                    const isMine = d.sender === mySavedNumber;
+                    box.innerHTML += `<div class="msg ${isMine ? 'mine' : ''}">${d.text}</div>`;
+                });
+                box.scrollTop = box.scrollHeight;
+            });
+        }
+    </script>
+</body>
+</html>
